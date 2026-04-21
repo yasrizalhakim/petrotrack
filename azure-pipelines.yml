@@ -1,0 +1,160 @@
+trigger:
+  branches:
+    include:
+      - main
+      - dev
+
+pr:
+  branches:
+    include:
+      - main
+      - dev
+
+variables:
+  DOCKER_HUB_USERNAME: yasrizalhakim
+  BACKEND_IMAGE: $(DOCKER_HUB_USERNAME)/petrotrack-backend
+  JAVA_VERSION: "17"
+
+stages:
+
+  # ─────────────────────────────────────────
+  # STAGE 1: Lint & Test — Backend
+  # ─────────────────────────────────────────
+  - stage: TestBackend
+    displayName: Backend — lint & test
+    jobs:
+      - job: BackendTest
+        pool:
+          vmImage: ubuntu-latest
+        steps:
+          - task: NodeTool@0
+            inputs:
+              versionSpec: "18.x"
+            displayName: Use Node.js 18
+
+          - script: cd backend && npm ci
+            displayName: Install dependencies
+
+          - script: cd backend && npm run lint
+            displayName: ESLint
+
+          - script: cd backend && npm test
+            displayName: Jest tests
+
+  # ─────────────────────────────────────────
+  # STAGE 2: Build & Push Backend Docker Image
+  # Only on main branch
+  # ─────────────────────────────────────────
+  - stage: BuildBackend
+    displayName: Backend — Docker build & push
+    dependsOn: TestBackend
+    condition: and(succeeded(), eq(variables['Build.SourceBranch'], 'refs/heads/main'))
+    jobs:
+      - job: DockerBuild
+        pool:
+          vmImage: ubuntu-latest
+        steps:
+          - task: Docker@2
+            displayName: Login to Docker Hub
+            inputs:
+              command: login
+              containerRegistry: DockerHubServiceConnection
+
+          - task: Docker@2
+            displayName: Build backend image
+            inputs:
+              command: build
+              repository: $(BACKEND_IMAGE)
+              dockerfile: backend/Dockerfile
+              tags: |
+                latest
+                $(Build.BuildId)
+
+          - task: Docker@2
+            displayName: Push backend image
+            inputs:
+              command: push
+              repository: $(BACKEND_IMAGE)
+              tags: |
+                latest
+                $(Build.BuildId)
+
+  # ─────────────────────────────────────────
+  # STAGE 3: Build Android APK
+  # ─────────────────────────────────────────
+  - stage: BuildAndroid
+    displayName: Mobile — Android APK
+    dependsOn: TestBackend
+    condition: and(succeeded(), eq(variables['Build.SourceBranch'], 'refs/heads/main'))
+    jobs:
+      - job: AndroidBuild
+        pool:
+          vmImage: ubuntu-latest
+        steps:
+          - task: NodeTool@0
+            inputs:
+              versionSpec: "18.x"
+            displayName: Use Node.js 18
+
+          - task: JavaToolInstaller@0
+            inputs:
+              versionSpec: $(JAVA_VERSION)
+              jdkArchitectureOption: x64
+              jdkSourceOption: PreInstalled
+            displayName: Use Java 17
+
+          - script: |
+              cd mobile && npm ci
+            displayName: Install mobile dependencies
+
+          - script: |
+              cd mobile/android
+              chmod +x gradlew
+              ./gradlew assembleRelease --no-daemon
+            displayName: Build release APK
+
+          - task: CopyFiles@2
+            displayName: Copy APK to staging
+            inputs:
+              SourceFolder: mobile/android/app/build/outputs/apk/release
+              Contents: "*.apk"
+              TargetFolder: $(Build.ArtifactStagingDirectory)/apk
+
+          - task: PublishBuildArtifacts@1
+            displayName: Publish APK artifact
+            inputs:
+              PathtoPublish: $(Build.ArtifactStagingDirectory)/apk
+              ArtifactName: PetroTrack-APK
+              publishLocation: Container
+
+  # ─────────────────────────────────────────
+  # STAGE 4: Deploy summary
+  # ─────────────────────────────────────────
+  - stage: Deploy
+    displayName: Deploy summary
+    dependsOn:
+      - BuildBackend
+      - BuildAndroid
+    condition: and(succeeded(), eq(variables['Build.SourceBranch'], 'refs/heads/main'))
+    jobs:
+      - job: Summary
+        pool:
+          vmImage: ubuntu-latest
+        steps:
+          - script: |
+              echo "============================================"
+              echo "  PetroTrack Build #$(Build.BuildId) complete"
+              echo "  Backend image : $(BACKEND_IMAGE):$(Build.BuildId)"
+              echo "  APK artifact  : PetroTrack-APK (download from pipeline)"
+              echo "  Local deploy  : docker compose pull && docker compose up -d"
+              echo "============================================"
+            displayName: Build summary
+
+# ─────────────────────────────────────────
+# SETUP CHECKLIST (do once in Azure DevOps):
+# 1. Project Settings > Service Connections
+#    > New > Docker Registry > name exactly:
+#    "DockerHubServiceConnection"
+# 2. Docker Hub username: yasrizalhakim
+# 3. Add Docker Hub PAT as a secret variable
+# ─────────────────────────────────────────

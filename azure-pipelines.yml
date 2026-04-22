@@ -65,7 +65,7 @@ stages:
             inputs:
               command: build
               repository: $(BACKEND_IMAGE)
-              dockerfile: backend/Dockerfile
+              Dockerfile: backend/Dockerfile
               tags: |
                 latest
                 $(Build.BuildId)
